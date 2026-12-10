@@ -1,13 +1,13 @@
 ---
 name: module-development
-description: "Write, review or fix a Collectu module (input, variable, tag, processor or output) - in a module folder of your own in a Collectu Core, or in the modules repository. Covers the class contract, the Configuration dataclass and its metadata, the start/stop/_run lifecycle, sync vs. async methods and their event loops, the readiness gate (self.started), parent input modules, buffering, data requirements, dynamic variables, testing a module and sending it to the Collectu Hub. Use whenever a Collectu module - a Python file under inputs/, processors/ or outputs/ of a module folder - is created, changed or reviewed."
+description: "Write, review or fix a Collectu module (input, variable, tag, processor or output) - in a module folder of your own in a Collectu Core, or in the modules repository. Covers the class contract, the Configuration dataclass and its metadata, the start/stop/_run lifecycle, sync vs. async methods and their event loops, the readiness gate (self.started), parent input modules, buffering, data requirements, dynamic variables, dashboard cards (card, show_card), testing a module and sending it to the Collectu Hub. Use whenever a Collectu module - a Python file under inputs/, processors/ or outputs/ of a module folder - is created, changed or reviewed."
 ---
 
 # Collectu module development
 
 A module is a single Python file. The runtime (the **collectu-core** repository) discovers it,
 validates its configuration, instantiates it and drives it. This skill describes the contract that
-file must satisfy, how to test it and how it reaches the Collectu Hub (section 13).
+file must satisfy, how to test it and how it reaches the Collectu Hub (section 14).
 
 A module lives in one of two places. Find out which before writing anything:
 
@@ -62,7 +62,7 @@ Rules:
   `OutputModule` — nothing else is discovered.
 - By convention the filename ends with `_<n>`, the module version (no test checks it). A
   **breaking** change means a new file (`client_2.py`), never an edit of the old one.
-- **Never edit `__version__` by hand** — the hub sets it when the module is sent (section 13), and
+- **Never edit `__version__` by hand** — the hub sets it when the module is sent (section 14), and
   CI does in the modules repository.
 - A module of your own folder with the `module_name` of an installed module replaces it on that
   Core (a warning is logged). Pick a name no official module has, unless replacing it is the point.
@@ -653,13 +653,71 @@ except DynamicVariableException as e:
 
 Resolve inside `_run`/the loop, not in `__init__` — the value depends on the current data object.
 
-## 13. Testing and sending a module to the hub
+## 13. Dashboard cards
+
+A module can show a card on a dashboard of its Core (`Dashboards` in the Core's interface): a text,
+a chart, an image, a button. Most are processors that show the data object passing through and
+return it unchanged.
+
+**Declare the type** of the card as a class attribute. The Core lists the module as a card when it
+creates it, so the dashboard holds its place before it shows anything - nothing else registers it.
+
+```python
+class ProcessorModule(AbstractProcessorModule):
+    ...
+    card: str = "text"
+    """The type of dashboard card the module shows."""
+```
+
+The type has to be one the dashboard draws: a card of a type it does not know says so instead. The
+official modules declare `text`, `text_advanced`, `markdown`, `html`, `iframe`, `image`, `table`,
+`data_view`, `threshold`, `bar`, `y_list`, `xy_single`, `xy_list`, `xyz_list`, `scatter`,
+`point_cloud`, `3d_viewer`, `alarm_list`, `toast`, `chat`, `approval` and `audio`
+(`processors.dashboard`), and `button`, `switch`, `push_to_talk` and `keyboard_control`
+(`inputs.general`). Each type expects the fields its official module shows: read that module
+(`module_search`, `module_get_by_id` on the hub) before using its type.
+
+**Declare where it goes** in the `Configuration`: `dashboard` (the name of the dashboard it is on),
+`width` (1 to 12 columns), `height` (1 to 50 rows of about 80 px), and `dashboard_column` (0 to 11)
+and `dashboard_row` (from 0), both `None` by default - the dashboard sets them when the user
+arranges it, and places a card without them in the first gap, by `start_priority`. Without the two
+the user cannot move the card. `show_event: bool` highlights the card when it shows new data. Copy
+the declarations, ranges and descriptions from an official card module.
+
+**Show** with `self.show_card(...)`, giving the fields of the type. The card gets the module's id,
+its `card`, and `dashboard`, `name`, `description`, `width`, `height`, `show_event` and
+`start_priority` from the configuration, then the fields given - which win, except `id` and `type`.
+Every call replaces what the card shows and reaches an open dashboard at once.
+
+```python
+    def _run(self, data: models.Data) -> models.Data:
+        self.show_card(key=self._dyn(self.configuration.key),
+                       color=self.configuration.color,
+                       data=data.__dict__)
+        return data
+```
+
+- Give a list or dict the module keeps as a copy (`messages=list(self.messages)`): the dashboard
+  compares a card with the one it showed last, and a list changed in place equals itself.
+- A key starting with `_` reaches a dashboard only with the first frame it gets of the card - for
+  something large that does not change, like a 3D model. A change of such keys alone is not sent
+  to dashboards already open.
+- `self.clear_card()` takes back what the card shows, e.g. when the module starts anew:
+  `card_content` is `None` until the next `show_card`, and an open dashboard keeps the card's last
+  picture until then.
+- In a test, `module.card_content` is what the card shows: `None` before the first `show_card`.
+
+Older modules assign a whole dictionary to `self.latest_data` and append themselves to
+`data_layer.dashboard_modules` in `__init__`. A Core still shows their cards; a new module declares
+`card` and calls `show_card`.
+
+## 14. Testing and sending a module to the hub
 
 In the modules repository, follow
 [references/modules-repository-tests.md](references/modules-repository-tests.md) instead: its test
 kit, its layers and its CI decide there. For a module of your own folder:
 
-### 13.1 Is it discovered?
+### 14.1 Is it discovered?
 
 A Core imports its modules when it starts - a new or changed file takes a restart. List what it
 registered, from the root of collectu-core:
@@ -671,7 +729,7 @@ python src/main.py -m processors          # or inputs, outputs, all
 The module has to appear with its `module_name` and description. A file that does not import is
 missing there and logged as `Could not import and register custom module '...'` with the reason.
 
-### 13.2 A test of its own
+### 14.2 A test of its own
 
 A module is a class; test it as one, with `unittest` and nothing else - from `collectu-core/src`,
 where the imports of a module resolve. Create it from its `Configuration` as a Core does, start it,
@@ -717,7 +775,7 @@ nothing listens on - `start()` has to raise), what an output does when its desti
 `_run` cannot handle. Serve a protocol inside the test (`http.server`, `socketserver`) rather than
 relying on a device, and wait for what is expected instead of sleeping.
 
-### 13.3 On a running Core
+### 14.3 On a running Core
 
 With the MCP server of a local Core connected (the `collectu-core` plugin), the Core runs the
 module as it will in production:
@@ -733,7 +791,7 @@ module as it will in production:
 to experiment with, and ask before doing so on any other: read what runs there first
 (`get_current_configuration`), and start that again afterwards.
 
-### 13.4 Sending it to the hub
+### 14.4 Sending it to the hub
 
 From the root of collectu-core, with `hub_api_access_token` set in `settings.ini`:
 
@@ -748,7 +806,7 @@ modules has to approve the new version before a configuration with it is accepte
 binds to the exact code, so every new version needs one. The hub's `module_get_diff` shows what
 changed between two versions.
 
-## 14. Logging
+## 15. Logging
 
 `self.logger` is provided. Use `exc_info=config.EXC_INFO` on error logs, and `.format()` rather
 than f-strings for log messages, matching the surrounding code.
@@ -760,7 +818,7 @@ than f-strings for log messages, matching the surrounding code.
 | `error` | this data object or batch failed |
 | `critical` | the module cannot work at all |
 
-## 15. Checklist
+## 16. Checklist
 
 - [ ] Class named exactly `InputModule` / `VariableModule` / `TagModule` / `ProcessorModule` / `OutputModule`
 - [ ] `__version__` untouched; a breaking change means a new file
@@ -780,6 +838,8 @@ than f-strings for log messages, matching the surrounding code.
 - [ ] Processor `_run` returns the data object and does not call `_call_links`
 - [ ] No hand-written waiting for `input_module_instance` — the runtime guarantees it
 - [ ] Errors logged with `exc_info=config.EXC_INFO`
+- [ ] A module with a dashboard card declares `card` and the parameters `dashboard`, `width`,
+      `height`, `dashboard_column` and `dashboard_row`, and shows through `show_card`
 - [ ] Async methods: no sync blocking calls inside; no event loop of their own, no hand-over between loops
 - [ ] An async `start()` that sets up a client returns; its tasks are referenced and cancelled in `stop()`
 - [ ] A test covers every class of the file, the failing start, and buffering, order or
@@ -789,7 +849,7 @@ than f-strings for log messages, matching the surrounding code.
 - [ ] In the modules repository: `python test.py --module <name>` passes - no static error or
       warning, no failed test, nothing added to `tests/baseline.json`
 
-## 16. Mistakes seen in review
+## 17. Mistakes seen in review
 
 | Mistake | Consequence |
 |---|---|
@@ -813,6 +873,10 @@ than f-strings for log messages, matching the surrounding code.
 | Connecting or starting a thread in `__init__` | Creating the module fails without the device; the contract tests report the thread as leaked |
 | `stop()` using an attribute only `start()` sets | `AttributeError` when a core stops a module whose start keeps failing |
 | `get_config_data` connecting without a parent | The editor waits on a connection; the contract tests fail after 30 s |
+| A new card module assigning `self.latest_data` and appending itself to `data_layer.dashboard_modules` | The dashboard learns the type of the card only with its first data; id, type and the configuration's fields are written by hand |
+| Changing a list in place and showing it again with `show_card` | The dashboard sees no change |
+| Reading another module through `data_layer.module_data[id].instance` or `.module_name` | `AttributeError`: `data_layer.module_data[id]` is the module itself, its name `.configuration.module_name` |
+| Storing the last data by hand (`data_layer.module_data[id].latest_data = data`) | `_call_links` already keeps it as `self.last_data`; `latest_data` is the old name of the card and changes the card |
 | A package pinned differently than in the other modules | The modules fight over one environment on a Core; in the modules repository `inconsistent-requirements` |
 | A test with a fixed file name, topic or database | Collides with another test on the shared service or folder |
 | `time.sleep(...)` in a test, then asserting | Passes locally, fails on a slow CI runner |

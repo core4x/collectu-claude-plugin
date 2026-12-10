@@ -1,6 +1,6 @@
 ---
 name: data-queries
-description: "Answer questions about the data of Collectu: values recorded on Collectu Cores (data queries against their published data schemas), the hosted time-series databases of the Collectu Hub, and data objects. Finds the right source and its structure first, then queries with SQL and summarizes the result. Use when the user asks for measured values, trends, averages, counts, the latest value of a machine or sensor, or what data exists."
+description: "Answer questions about the data of Collectu: values recorded on Collectu Cores in the decentral data network (data queries against their published data schemas), the hosted time-series databases of the Collectu Hub, and data objects. Finds the right source and its structure first, then queries with SQL and summarizes the result. Use when the user asks for measured values, trends, averages, counts, the latest value of a machine or sensor, or what data exists."
 ---
 
 # Querying Collectu data
@@ -10,13 +10,15 @@ writing any query - and never guess a table, measurement or column name.
 
 | Source | Holds | Discover | Query |
 |---|---|---|---|
-| A Core's own store | What a pipeline writes with the `outputs.databases.collectu_duckdb_1` module, kept on the Core | `data_schema_search` / `data_schema_get_all_my` - measurements, their columns and the `app_id`s that hold them | `data_query_execute` (DuckDB SQL, run on the Core) |
+| The decentral data network - a Core's own store | What a pipeline records with the `outputs.databases.collectu_hub_data_query_1` module, kept on the Core | `data_schema_search` / `data_schema_get_all_my` - measurements, their columns and the `app_id`s that hold them | `data_query_execute` (DuckDB SQL, run on the Core) |
 | A hosted time-series database | What pipelines and other clients write to a database the hub hosts (TimescaleDB) | `tsdb_get_my`, then the database's own catalog with `tsdb_execute` | `tsdb_execute` (PostgreSQL SQL) |
 | Data objects | Structured documents shared across pipelines (recipes, limits, master data), versioned | `data_object_get_my_paths`, `data_object_search` | `data_object_get_by_path` |
 
-## A Core's store
+## The decentral data network
 
-Each measurement is one table, named like the measurement, with a `measurement` column, a
+Cores keep what they record on their own machines; the hub knows it only by the data schemas
+they publish, and relays a query to the Core, which answers from its own data. Each measurement
+is one table, named like the measurement, with a `measurement` column, a
 `created_at` timestamp and a column per field and tag.
 
 ```sql
@@ -30,6 +32,8 @@ WHERE created_at >= NOW() - INTERVAL 1 HOUR;
   (`app_get_by_app_id`). Offline - tell the user. Online - retry once with a longer timeout.
 - A 429 means the owner's plan allows no more queries this minute.
 - The data stays on the Core, so a query reaches only Cores that are online.
+- The answer's `result` is `{columns, types, rows, row_count, truncated}` - rows as lists in the
+  order of `columns` - or `{error}` if the Core refused the query or could not run it.
 
 ## A hosted time-series database
 

@@ -77,7 +77,7 @@ Claude picks a skill when the task matches it; `/collectu:<skill>` starts one by
 | `module-development` | Writing, reviewing and fixing modules - the contract, the lifecycle, async methods, testing, sending them to the hub |
 | `pipeline-configuration` | Building, changing, validating and deploying configurations |
 | `core-diagnostics` | Status, logs, running pipeline and packages of Cores; what log lines mean; tasks |
-| `data-queries` | Data on Cores (data schemas, data queries), in hosted time-series databases and in data objects |
+| `data-queries` | Data on Cores in the decentral data network (data schemas, data queries), in hosted time-series databases and in data objects |
 | `grafana-dashboards` | Panels and dashboards in the hosted Grafana |
 
 The hub also keeps articles in the `Skill` category - procedures written for agents. Its MCP server
