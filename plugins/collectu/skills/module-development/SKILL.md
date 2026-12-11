@@ -1,6 +1,6 @@
 ---
 name: module-development
-description: "Write, review or fix a Collectu module (input, variable, tag, processor or output) - in a module folder of your own in a Collectu Core, or in the modules repository. Covers the class contract, the Configuration dataclass and its metadata, the start/stop/_run lifecycle, sync vs. async methods and their event loops, the readiness gate (self.started), parent input modules, buffering, data requirements, dynamic variables, dashboard cards (card, show_card), testing a module and sending it to the Collectu Hub. Use whenever a Collectu module - a Python file under inputs/, processors/ or outputs/ of a module folder - is created, changed or reviewed."
+description: "Write, review or fix a Collectu module (input, variable, tag, processor or output) - in a module folder of your own in a Collectu Core. Covers the class contract, the Configuration dataclass and its metadata, the start/stop/_run lifecycle, sync vs. async methods and their event loops, the readiness gate (self.started), parent input modules, buffering, data requirements, dynamic variables, dashboard cards (card, show_card), testing a module and sending it to the Collectu Hub. Use whenever a Collectu module - a Python file under inputs/, processors/ or outputs/ of a module folder - is created, changed or reviewed."
 ---
 
 # Collectu module development
@@ -9,16 +9,10 @@ A module is a single Python file. The runtime (the **collectu-core** repository)
 validates its configuration, instantiates it and drives it. This skill describes the contract that
 file must satisfy, how to test it and how it reaches the Collectu Hub (section 14).
 
-A module lives in one of two places. Find out which before writing anything:
-
-- **A module folder of your own** in a Collectu Core: `collectu-core/src/modules/<folder>/`, named
-  by `custom_module_folder` in the Core's `settings.ini` (often a git repository added as a
-  submodule there). It has the directories `inputs/`, `processors/` and `outputs/`, each with an
-  `__init__.py`, like every directory below them.
-- **The modules repository** (core4x/modules), where the official modules are developed: a
-  `modules/` directory next to `testkit/`, `test.py` and `maintenance.toml`. Its own tests and CI
-  apply there - read [references/modules-repository-tests.md](references/modules-repository-tests.md)
-  before writing or changing one, and follow the repository's own instructions where they differ.
+A module lives in a module folder of your own in a Collectu Core: `collectu-core/src/modules/<folder>/`,
+named by `custom_module_folder` in the Core's `settings.ini` (often a git repository added as a
+submodule there). It has the directories `inputs/`, `processors/` and `outputs/`, each with an
+`__init__.py`, like every directory below them.
 
 Look at existing modules before writing a new one: the Collectu Hub's MCP server finds them
 (`module_search`, `module_search_for_agents`) and shows their code (`module_get_by_id`).
@@ -45,25 +39,24 @@ Two shapes exist for producing data:
 
 ## 2. Naming
 
-`module_name` is the dotted path of the file below the module folder (`modules/` of the modules
-repository, or your own folder - whose name is not part of it), plus a suffix for children:
+`module_name` is the dotted path of the file below your module folder (whose name is not part of
+it), plus a suffix for children:
 
 | File | Class | `module_name` |
 |---|---|---|
-| `modules/inputs/mqtt/client_1.py` | `InputModule` | `inputs.mqtt.client_1` |
-| `modules/inputs/mqtt/client_1.py` | `VariableModule` | `inputs.mqtt.client_1.variable` |
-| `modules/inputs/mqtt/client_1.py` | `TagModule` | `inputs.mqtt.client_1.tag` |
-| `modules/processors/general/foo_1.py` | `ProcessorModule` | `processors.general.foo_1` |
-| `modules/outputs/databases/bar_1.py` | `OutputModule` | `outputs.databases.bar_1` |
+| `<folder>/inputs/mqtt/client_1.py` | `InputModule` | `inputs.mqtt.client_1` |
+| `<folder>/inputs/mqtt/client_1.py` | `VariableModule` | `inputs.mqtt.client_1.variable` |
+| `<folder>/inputs/mqtt/client_1.py` | `TagModule` | `inputs.mqtt.client_1.tag` |
+| `<folder>/processors/general/foo_1.py` | `ProcessorModule` | `processors.general.foo_1` |
+| `<folder>/outputs/databases/bar_1.py` | `OutputModule` | `outputs.databases.bar_1` |
 
 Rules:
 
 - The class names are fixed. `InputModule`, `VariableModule`, `TagModule`, `ProcessorModule`,
   `OutputModule` — nothing else is discovered.
-- By convention the filename ends with `_<n>`, the module version (no test checks it). A
+- By convention the filename ends with `_<n>`, the module version. A
   **breaking** change means a new file (`client_2.py`), never an edit of the old one.
-- **Never edit `__version__` by hand** — the hub sets it when the module is sent (section 14), and
-  CI does in the modules repository.
+- **Never edit `__version__` by hand** — the hub sets it when the module is sent (section 14).
 - A module of your own folder with the `module_name` of an installed module replaces it on that
   Core (a warning is logged). Pick a name no official module has, unless replacing it is the point.
 
@@ -123,11 +116,11 @@ class OutputModule(AbstractOutputModule):
 ```
 
 `can_be_buffer = True` obliges the class to implement `store_buffer_data(module_id, data)` and
-`get_buffer_data(module_id)`, both thread-safe — several output queue workers call them at once.
+`get_buffer_data(module_id)`, both thread-safe — the threads of several output modules call them at once.
 Either may be an `async def` (section 7). It then runs on the buffer module's own event loop, so it
 uses the client its `start()` created, and the concurrent calls interleave at every `await` instead.
 `get_buffer_data` returns `None` right away when nothing is buffered — it never waits for data, or
-the calling queue worker hangs.
+the calling thread hangs.
 
 ## 4. The Configuration dataclass
 
@@ -159,15 +152,10 @@ Declare it directly inside the module class, inheriting the matching base model.
 
 Every field needs a `default` (or `default_factory`). The base models supply `id`, `module_name`,
 `version`, `active`, `name`, `description`, `panel`, `x`, `y` and `start_priority`; variable, tag
-and processor models add `links`, `forward_latest_data_only` and `worker_count_per_link`; variable
-adds `measurement`; tag adds `is_tag`, `is_field`, `replace_existing`; output adds `buffered` and
-`is_buffer`. Do not redeclare those.
-
-Every field needs a `description` and a default (the static checks of the modules repository fail
-it otherwise), and the configuration created from its defaults alone has to pass the validation
-of collectu-core - the contract tests there create it so. A `required` field whose default is `None` then gets a stand-in value: the
-first `OneOf` option, a string its `Regex` matches, the middle of a `Range`, `False`, `[]`, `{}` or
-the string `"test"`.
+and processor models add `links`; tag and processor models add `worker_count` and
+`latest_data_only` (how the module works off its inbox, section 9); variable adds `measurement`;
+tag adds `is_tag`, `is_field`, `replace_existing`; output adds `buffered`, `is_buffer` and
+`latest_data_only`. Do not redeclare those.
 
 ### Metadata keys
 
@@ -179,7 +167,7 @@ Exactly six keys are read by the runtime. Anything else is ignored.
 | `category` | `"basic"` | UI grouping. Convention: `basic`, `advanced`, `auth`. |
 | `required` | `False` | A `None` value fails validation with a message naming the field. |
 | `validate` | — | `OneOf`, `Range`, `Regex` or `NestedListClassValidation`. |
-| `secret` | `False` | Redacts the value in the UI, API and exports. Set it on passwords, tokens and keys (a convention, not checked by the tests). |
+| `secret` | `False` | Redacts the value in the UI, API and exports. Set it on passwords, tokens and keys. |
 | `dynamic` | `False` | The value may contain dynamic markers, resolved with `self._dyn()`. |
 
 ### Validators
@@ -236,9 +224,11 @@ class Field:
         return {"level": ["debug", "info", "error", "warning", "critical"]}
 ```
 
-It is called without a parent (`input_module_instance=None`, also for variable and tag modules) -
-by an editor before the parent is configured, and by the contract tests - and expect a `dict` within 30 s. Return the static options, or empty lists, when there
-is no parent, and never connect anywhere then.
+The editor calls it while the user fills in the module's form, and waits for the answer - also
+without a parent (`input_module_instance=None`, also for variable and tag modules) when the parent
+is not running yet. Return the static options, or empty lists, when there is no parent, and never
+connect anywhere then. A module offering the ids of other modules declares a parameter `pipeline`
+as well, and gets the running pipeline: its modules are `pipeline.modules`, by id.
 
 ## 5. Third-party packages
 
@@ -266,21 +256,16 @@ package happens to be installed fails on the next Core.
 - **Same version as the other modules.** A Core installs the requirements of all its modules into one
   environment, so two modules pinning one package differently fight over it. Pin the version the
   other modules pin (the hub's `module_get_by_id` shows the `third_party_requirements` of a
-  module). In the modules repository a different version is reported as `inconsistent-requirements`, unless
-  `[holds]` in `maintenance.toml` keeps the module below it on purpose. A version below the one in
-  `[canonical]` of `maintenance.toml` is an error.
+  module).
 - **What collectu-core brings along** (`requests`, `PyYAML`, `cryptography`, `Markdown`,
   `packaging`, `tinydb`, `GitPython` and their dependencies, e.g. `urllib3` and `certifi`) needs no
   declaration and may be imported at file scope. Never declare another version of one of them:
   a core would install it over its own.
-- **Installable everywhere CI tests.** The requirements have to install together with
-  collectu-core's on Linux with the python versions the Cores run (3.11 and 3.13; in the modules
-  repository `[python] supported` of `maintenance.toml`).
-  A package without wheels for both has to be built there, and fails every test
-  of the module if it needs a system library CI does not install (`tests.yml` installs
-  `libpq-dev` only).
-- Do not leave them open (`>=`) to get updates — in the modules repository `update.py` keeps the
-  pins up to date.
+- **Installable on every Core.** A Core installs the requirements itself, together with
+  collectu-core's, with the python version it runs (3.11 or 3.13). A package without a wheel for
+  it is built on the Core, which fails without the compiler and system libraries the build needs.
+- Do not leave them open (`>=`): a Core installs whatever is newest then, and the module breaks
+  with the next incompatible release of the package.
 
 ## 6. Lifecycle and the readiness gate
 
@@ -292,10 +277,10 @@ therefore does not execute module logic until the module reports that it is read
 
 | Type | `_run` invoked from | Gated on |
 |---|---|---|
-| Output | queue worker | own `started`, checked per data object |
-| Processor `thread_safe=True` | queue worker | own `started`, per data object |
-| Processor `thread_safe=False` | `run()`, inline on the caller thread | own `started`, per data object |
-| Tag | `run()`, inline on the caller thread | own `started`, per data object |
+| Output | the single thread of its inbox (`Inbox_<id>`) | own `started`, checked per data object |
+| Processor `thread_safe=True` | the single thread of its inbox | own `started`, per data object |
+| Processor `thread_safe=False` | the `worker_count` threads of its inbox | own `started`, per data object |
+| Tag | the `worker_count` threads of its inbox | own `started`, per data object |
 | Variable / Input | never — they drive themselves | — |
 
 `self.started` is a `threading.Event` on every module. **It is set automatically when `start()`
@@ -362,14 +347,15 @@ and **never retried**, and `_run` then runs against a resource that was never cr
 
 `self.active` becomes `False` on shutdown. Every loop must test it (`while self.active:`) so the
 module ends. `stop()` releases the resource and must tolerate a module that never started — a
-core stops a module whose start keeps failing, and the contract tests of the modules repository
-stop every module without starting it. So `__init__` only stores what it is given (`self.client = None`); connecting and
-starting threads belong in `start()`.
+Core also stops a module whose start keeps failing. So `__init__` only stores what it is given
+(`self.client = None`); connecting and starting threads belong in `start()`, which is retried until
+it succeeds.
 
 **Never block longer than `config.STOP_TIMEOUT` (3 s) in an uninterruptible call.** Python cannot
 kill a thread: a module still inside `time.sleep()` when the stop deadline expires is reported as
-a leaked thread and keeps running until the process ends. This matters most in `_run`, which runs
-on the *caller's* thread. Slice any configurable wait:
+a leaked thread and keeps running until the process ends. This matters most in `_run`: a thread of
+the inbox still inside it when the module is stopped is reported the same way. Slice any
+configurable wait:
 
 ```python
     def _sleep(self, seconds: float):
@@ -418,9 +404,9 @@ asyncio-based — not for speed: it does not change the threading model.
 ```
 
 **How an async method is run.** Every module has **one event loop of its own**, running on a
-dedicated thread (`Loop_<id>`). Whichever thread calls one of them — `Start_<id>`, `Stop_<id>`,
-a link worker or a queue worker — the runtime hands the coroutine to that loop and the calling
-thread waits for the result. Consequences:
+dedicated thread (`Loop_<id>`). Whichever thread calls one of them — `Start_<id>`, `Stop_<id>`
+or a thread of its inbox (`Inbox_<id>`) — the runtime hands the coroutine to that loop and the
+calling thread waits for the result. Consequences:
 
 - **One client for all methods.** Most asyncio objects (aiohttp `ClientSession`, asyncpg
   connections, asyncua clients, `asyncio.Lock`/`Queue`/`Event`, …) only work on the loop that
@@ -455,9 +441,9 @@ thread waits for the result. Consequences:
   `self.loop`, no `run_coroutine_threadsafe` from async code. Never cancel `asyncio.all_tasks()`
   either: the loop is shared, so that also cancels the module's own `stop()` and the calls of its
   children.
-- **Same time budget.** The caller still waits: an async `_run` occupies the calling worker thread
-  (or the queue worker) exactly like a sync one, data accumulates upstream while it runs, and
-  `config.STOP_TIMEOUT` still applies. Async gives no concurrency per caller.
+- **Same time budget.** The caller still waits: an async `_run` occupies the thread of the inbox
+  which called it exactly like a sync one, data accumulates in the inbox while it runs, and
+  `config.STOP_TIMEOUT` still applies. Async gives no concurrency per thread.
 - **Never block the loop.** `time.sleep`, `requests` and other sync I/O inside an `async def`
   stall the loop — every coroutine of the module, *and of its parent and siblings*. Use
   `await asyncio.sleep(...)`, sliced against `self.active` like `_sleep` in section 6, and
@@ -552,6 +538,12 @@ module stores the data.
 - `invalid=True` — the *data* is unusable (bad format, illegal identifier). Written to the `_bin`
   key and never retried. Never use this for connection errors, and never for data you want back.
 
+When the module is stopped, it gets most of `config.STOP_TIMEOUT` to work off what waits in its
+inbox; the runtime drops what is left then, with a warning - a buffered output module as well.
+`stop()` drains nothing. Buffered data is replayed before new data, once the thread of the inbox
+runs; it starts with the first new data object. To replay right after connecting, call
+`self._start_consumers()` at the end of `start()`.
+
 ### Processor
 
 `_run` returns the data object. Returning `None` drops it.
@@ -565,10 +557,22 @@ module stores the data.
         return data
 ```
 
-`thread_safe=False` (the default) runs `_run` inline on the calling thread — fastest, but the
-implementation must be re-entrant. `thread_safe=True` gives the module its own queue and a single
-worker thread, like an output module; use it when `_run` touches shared state or a client that is
-not thread-safe. Do **not** call `_call_links` from `_run` — the caller forwards the return value.
+Every tag, processor and output module has an **inbox**. A module passing data on puts a copy into
+the inbox of each linked module and carries on at once; threads of the receiving module
+(`Inbox_<id>`) take it out and call `_run`. The configuration of the receiving module decides how:
+`worker_count` threads (default 1: one data object after the other, in arrival order; 0: a thread
+per data object), and `latest_data_only` keeps only the newest waiting data object of each sending
+module (for cameras and fast sensors, never for audio). `thread_safe=True` gives the module a single
+thread whatever `worker_count` says; use it when `_run` touches shared state or a client that is not
+thread-safe. Otherwise, `_run` must be re-entrant: a user may raise `worker_count`. Do **not** call
+`_call_links` from `_run` — the caller forwards the return value.
+
+`self.current_sender` is the id of the module which passed on the data object being processed
+(`None` for one no module passed on) — the way to tell apart the data of several modules linking to
+this one. It is only known on the thread processing it, in `_run` (also an async one).
+
+Another module of the running pipeline is `self.pipeline.modules.get(<id>)`, its name
+`.configuration.module_name`.
 
 ### Tag
 
@@ -659,8 +663,9 @@ A module can show a card on a dashboard of its Core (`Dashboards` in the Core's 
 a chart, an image, a button. Most are processors that show the data object passing through and
 return it unchanged.
 
-**Declare the type** of the card as a class attribute. The Core lists the module as a card when it
-creates it, so the dashboard holds its place before it shows anything - nothing else registers it.
+**Declare the type** of the card as a class attribute. Every running module whose class declares
+one is a card, from the moment it is created, so the dashboard holds its place before it shows
+anything.
 
 ```python
 class ProcessorModule(AbstractProcessorModule):
@@ -707,15 +712,7 @@ Every call replaces what the card shows and reaches an open dashboard at once.
   picture until then.
 - In a test, `module.card_content` is what the card shows: `None` before the first `show_card`.
 
-Older modules assign a whole dictionary to `self.latest_data` and append themselves to
-`data_layer.dashboard_modules` in `__init__`. A Core still shows their cards; a new module declares
-`card` and calls `show_card`.
-
 ## 14. Testing and sending a module to the hub
-
-In the modules repository, follow
-[references/modules-repository-tests.md](references/modules-repository-tests.md) instead: its test
-kit, its layers and its CI decide there. For a module of your own folder:
 
 ### 14.1 Is it discovered?
 
@@ -846,8 +843,6 @@ than f-strings for log messages, matching the surrounding code.
       `interval=0` where they apply, and waits for results instead of sleeping
 - [ ] The Core lists the module (`python src/main.py -m all`), and its configuration passes
       `validate_configuration`
-- [ ] In the modules repository: `python test.py --module <name>` passes - no static error or
-      warning, no failed test, nothing added to `tests/baseline.json`
 
 ## 17. Mistakes seen in review
 
@@ -870,13 +865,9 @@ than f-strings for log messages, matching the surrounding code.
 | Task from `asyncio.create_task(...)` not stored or not cancelled in `stop()` | May be garbage collected mid-run; otherwise runs until the loop is closed |
 | `time.sleep` / sync I/O inside an `async def` | Stalls the shared loop — the module, its parent and its siblings |
 | `self._buffer(...)` in an async `_run` | Blocks the module's loop while the buffer module stores — `await self._buffer_async(...)` |
-| Connecting or starting a thread in `__init__` | Creating the module fails without the device; the contract tests report the thread as leaked |
+| Connecting or starting a thread in `__init__` | Creating the module fails without the device, instead of `start()` being retried until it is there |
 | `stop()` using an attribute only `start()` sets | `AttributeError` when a core stops a module whose start keeps failing |
-| `get_config_data` connecting without a parent | The editor waits on a connection; the contract tests fail after 30 s |
-| A new card module assigning `self.latest_data` and appending itself to `data_layer.dashboard_modules` | The dashboard learns the type of the card only with its first data; id, type and the configuration's fields are written by hand |
+| `get_config_data` connecting without a parent | The editor waits on a connection |
 | Changing a list in place and showing it again with `show_card` | The dashboard sees no change |
-| Reading another module through `data_layer.module_data[id].instance` or `.module_name` | `AttributeError`: `data_layer.module_data[id]` is the module itself, its name `.configuration.module_name` |
-| Storing the last data by hand (`data_layer.module_data[id].latest_data = data`) | `_call_links` already keeps it as `self.last_data`; `latest_data` is the old name of the card and changes the card |
-| A package pinned differently than in the other modules | The modules fight over one environment on a Core; in the modules repository `inconsistent-requirements` |
-| A test with a fixed file name, topic or database | Collides with another test on the shared service or folder |
-| `time.sleep(...)` in a test, then asserting | Passes locally, fails on a slow CI runner |
+| A package pinned differently than in the other modules | The modules fight over one environment on a Core |
+| `time.sleep(...)` in a test, then asserting | Passes once, fails when the machine is busy - wait for the expected result |

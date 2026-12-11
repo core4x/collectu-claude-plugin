@@ -27,6 +27,11 @@ names its module and version, its parameters, and where its data goes:
   `input_module`. The input module holds the connection; its children read through it.
 - Tag modules enrich the data passing through: a module links to a tag module like to a
   processor.
+- How a tag, processor or output module works off the data passed to it is set on that module:
+  `worker_count` (default 1: one data object after the other, in arrival order) and
+  `latest_data_only` (only the newest waiting data object of each sending module - for cameras and
+  fast sensors where a backlog is worthless, never for audio or anything where every data object
+  counts).
 - `x`, `y` place the module on the canvas of the editor - a module is 250x80, later modules of the
   pipeline further right with at least 50 between them.
 - `active`, `name`, `description`, `panel` and `start_priority` are optional.

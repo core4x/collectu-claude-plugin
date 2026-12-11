@@ -88,11 +88,10 @@ tells Claude to look for one before working out a procedure itself.
 - **Raise `version` in a plugin's `plugin.json` with every change.** Claude Code keeps users on the
   version they installed until it changes.
 - **This repository is the source of truth for the skills**, `module-development` included. The
-  modules repository (core4x/modules) keeps no skill of its own; its contributors get this one
-  through the `collectu` plugin. What only applies there - its test kit, layers and CI - is in
-  `plugins/collectu/skills/module-development/references/modules-repository-tests.md`, which the
-  skill reads only when it works in that repository. Change the module contract here, and the
-  test kit's reference whenever the test kit of the modules repository changes.
+  skills are for the users of Collectu: they write modules in a module folder of their own and
+  send them to the hub, which distributes modules without their tests. What applies only in the
+  modules repository (core4x/modules) - its test kit, layers and CI - belongs there, not into a
+  skill. The skills describe the current state only, never how something was before.
 - Check the marketplace and both plugins before pushing:
 
   ```bash

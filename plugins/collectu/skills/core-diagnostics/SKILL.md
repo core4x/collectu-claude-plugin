@@ -34,8 +34,10 @@ Modules log as `collectu.<module_name>.<id>`. What the common lines mean:
 | `Could not start module '...' with the id '...'. Retrying in 10 seconds: ...` | The start raises - mostly a connection refused, a wrong address or wrong credentials. Retried until it works | The error after the colon; the module's parameters |
 | `Could not start module ... Import of third party packages failed.` / `Could not import required packages` | A requirement of the module is missing on the Core | `auto_install` in the Core's settings; the module's `third_party_requirements` |
 | `The module did not report to be ready within 10 s.` | A module's `start()` blocks without setting `self.started`; data waited | The module's code (a bug in the module) |
-| `Worker for ... has been processing for ...s` | A module downstream is slow or blocked - it holds up its link | The module it names, and what it writes to |
-| `Queue for ... is full (10000 data objects).` | An output or processor cannot keep up; **new data is dropped** | The destination of that module; whether it is buffered |
+| `Worker for module '...' has been processing for ...s` | A module is slow or blocked - data waits in its inbox | The module it names, and what it writes to |
+| `Queue for module '...' is full (10000 data objects).` | A module cannot keep up; **new data is dropped** (a buffered output buffers it) | The destination of that module; whether it is buffered; `latest_data_only` where only the newest data counts |
+| `Module '...' was stopped before it worked off its inbox. Dropping ... data object(s).` | The module was stopped or restarted with data still waiting; that data is lost, also by a buffered output | Why the module was slow |
+| `Could not find linked module '...' in the pipeline.` | A link names a module which is not running | The `links` of the module; whether the linked module failed to start |
 | `... did not stop within 3 s and are leaked` / `did not end within 3 s and is leaked` | A module does not end its threads on stop; they run until the application restarts | The module's code |
 | `Received not permitted task with command: '...'` | The Core refuses a command not in its `allowed_commands` | The Core's `settings.ini` - the owner's decision |
 | `Task signature verification failed` / `Refused to run task ... a second time` | A task was not signed by the hub, or replayed - not executed | The Core's clock; whether `HUB_JWKS_URL` is the hub it reports to |
