@@ -623,16 +623,18 @@ models.Data(measurement="my_measurement",   # str, required for the object to be
             time=datetime.now(timezone.utc)) # datetime, defaults to now
 ```
 
-A data object with an empty `measurement` is silently ignored by the runtime.
+A data object with an empty `measurement` is silently ignored by the runtime. `data.to_json()`
+gives it as JSON, with every value written usefully (see below).
 
 **Images** pass through a pipeline as OpenCV has them: a numpy array (`uint8`, height x width x 3,
 BGR). A module passes an image on as it is - encoding it as base64 or JPEG for the next module costs
 tens of milliseconds per frame, twice. It is encoded only where it leaves the pipeline:
 
-- **An output writing JSON** writes with `models.to_json(value)`, or
-  `json.dumps(value, default=models.json_default)` - never `default=str`, which writes an image as
-  the shortened text numpy prints, without an error. `models.to_json` writes an image as base64
-  JPEG, other numpy arrays as lists, numpy numbers as numbers, bytes as base64 and times as ISO 8601.
+- **An output writing JSON** writes the data object with `data.to_json()`, other values with
+  `models.to_json(value)` or `json.dumps(value, default=models.json_default)` - never
+  `default=str`, which writes an image as the shortened text numpy prints, without an error. They
+  write an image as base64 JPEG, other numpy arrays as lists, numpy numbers as numbers, bytes as
+  base64 and times as ISO 8601. `data.to_json()` writes `measurement`, `fields`, `time` and `tags`.
 - **An output storing or sending a file** (object storage, a mail attachment) encodes the image with
   `models.encode_image(image, ".jpg")` (or `.png`, `.webp`, ...); `models.is_image(value)` tells one.
 - **A card of type `image`** gets it as the bytes of an image file:
@@ -851,7 +853,7 @@ than f-strings for log messages, matching the surrounding code.
 - [ ] Every loop tests `self.active`
 - [ ] `stop()` is safe when `start()` never ran, and ends every thread the module started
 - [ ] Output `_run` buffers with the right `invalid` flag; an async `_run` awaits `_buffer_async`
-- [ ] An output writing JSON uses `models.to_json` (or `default=models.json_default`), never `default=str`
+- [ ] An output writing JSON uses `data.to_json()` or `models.to_json`, never `default=str`
 - [ ] Images stay numpy arrays between modules; only an output or a card encodes them
 - [ ] Processor `_run` returns the data object and does not call `_call_links`
 - [ ] No hand-written waiting for `input_module_instance` — the runtime guarantees it
