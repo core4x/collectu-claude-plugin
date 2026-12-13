@@ -625,6 +625,24 @@ models.Data(measurement="my_measurement",   # str, required for the object to be
 
 A data object with an empty `measurement` is silently ignored by the runtime.
 
+**Images** pass through a pipeline as OpenCV has them: a numpy array (`uint8`, height x width x 3,
+BGR). A module passes an image on as it is - encoding it as base64 or JPEG for the next module costs
+tens of milliseconds per frame, twice. It is encoded only where it leaves the pipeline:
+
+- **An output writing JSON** writes with `models.to_json(value)`, or
+  `json.dumps(value, default=models.json_default)` - never `default=str`, which writes an image as
+  the shortened text numpy prints, without an error. `models.to_json` writes an image as base64
+  JPEG, other numpy arrays as lists, numpy numbers as numbers, bytes as base64 and times as ISO 8601.
+- **An output storing or sending a file** (object storage, a mail attachment) encodes the image with
+  `models.encode_image(image, ".jpg")` (or `.png`, `.webp`, ...); `models.is_image(value)` tells one.
+- **A card of type `image`** gets it as the bytes of an image file:
+  `models.encode_image(image, ".jpg")` in the fields given to `show_card`. The data object the
+  module returns keeps the array.
+
+The Core requires neither numpy nor OpenCV. `models.encode_image` imports OpenCV when it encodes:
+a module producing an image declares OpenCV (e.g. `opencv-python-headless`) as its requirement,
+so it is installed wherever an image is.
+
 ## 11. Data requirements
 
 `field_requirements` and `tag_requirements` are validated before `_run` on **processor and output**
@@ -637,8 +655,9 @@ list form an `or`. Empty is `[]`.
 ```
 
 Keywords: `key` (named or `*`, negate with `!`), `keys` (count), `length` (list length), `value`,
-`with` (type), `and` / `or`, and `()`. Types: `int`, `float`, `number`, `str`, `bool`, `list` and
-the list forms `ints`, `floats`, `numbers`, `strs`, `bools`; combine with `/`.
+`with` (type), `and` / `or`, and `()`. Types: `int`, `float`, `number`, `str`, `bool`, `list`,
+`image` (a numpy array of two or three dimensions) and the list forms `ints`, `floats`, `numbers`,
+`strs`, `bools`, `images`; combine with `/`.
 
 ## 12. Dynamic variables
 
@@ -832,6 +851,8 @@ than f-strings for log messages, matching the surrounding code.
 - [ ] Every loop tests `self.active`
 - [ ] `stop()` is safe when `start()` never ran, and ends every thread the module started
 - [ ] Output `_run` buffers with the right `invalid` flag; an async `_run` awaits `_buffer_async`
+- [ ] An output writing JSON uses `models.to_json` (or `default=models.json_default`), never `default=str`
+- [ ] Images stay numpy arrays between modules; only an output or a card encodes them
 - [ ] Processor `_run` returns the data object and does not call `_call_links`
 - [ ] No hand-written waiting for `input_module_instance` — the runtime guarantees it
 - [ ] Errors logged with `exc_info=config.EXC_INFO`
@@ -870,4 +891,6 @@ than f-strings for log messages, matching the surrounding code.
 | `get_config_data` connecting without a parent | The editor waits on a connection |
 | Changing a list in place and showing it again with `show_card` | The dashboard sees no change |
 | A package pinned differently than in the other modules | The modules fight over one environment on a Core |
+| `json.dumps(..., default=str)` in an output | An image becomes the shortened text numpy prints, bytes their repr - written without an error |
+| An image encoded as base64 to pass it to the next module | Encoded and decoded again in every module: tens of milliseconds per frame each |
 | `time.sleep(...)` in a test, then asserting | Passes once, fails when the machine is busy - wait for the expected result |
