@@ -733,6 +733,24 @@ Every call replaces what the card shows and reaches an open dashboard at once.
   picture until then.
 - In a test, `module.card_content` is what the card shows: `None` before the first `show_card`.
 
+**Add cards while the module runs** with `self.add_card(key, type=..., ...)`, e.g. one chart per result
+of a training. It takes `dashboard`, `name`, `description`, `width`, `height`, `show_event` and
+`start_priority`, and returns the card, which shows something with `show(...)`:
+
+```python
+for key, values in history.items():
+    self.add_card(key, type="xy_list", dashboard="Training", name=key, width=4).show(
+        x_key="Index", y_keys=[key], show_lines=True,
+        data=models.Data(measurement="Training", fields={key: values}).__dict__)
+```
+
+- The same key again replaces the card, so give a result the same key every time.
+- The card goes when the module does. It is no part of the configuration, so the user can not move
+  it, and it only shows something: a button or a chat has to be the module's own card.
+- Never create an instance of a dashboard module to show something: it is in no pipeline, so no
+  dashboard shows it, and the module it is imported from may not be installed.
+- In a test, `module.cards["<module id>-<key>"].content` is what it shows.
+
 ## 14. Testing and sending a module to the hub
 
 ### 14.1 Is it discovered?
