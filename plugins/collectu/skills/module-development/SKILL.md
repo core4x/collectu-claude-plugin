@@ -695,11 +695,12 @@ class ProcessorModule(AbstractProcessorModule):
     """The type of dashboard card the module shows."""
 ```
 
-The type has to be one the dashboard draws: a card of a type it does not know says so instead. The
-official modules declare `text`, `text_advanced`, `markdown`, `html`, `iframe`, `image`, `table`,
+The type has to be one the dashboard draws, which are those in `CARD_TYPES` of `modules/base/card.py`
+in collectu-core: a card of a type it does not know says so instead, and the module logs a warning.
+The official modules declare `text`, `text_advanced`, `markdown`, `html`, `iframe`, `image`, `table`,
 `data_view`, `threshold`, `bar`, `y_list`, `xy_single`, `xy_list`, `xyz_list`, `scatter`,
-`point_cloud`, `3d_viewer`, `alarm_list`, `toast`, `chat`, `approval` and `audio`
-(`processors.dashboard`), and `button`, `switch`, `push_to_talk` and `keyboard_control`
+`point_cloud`, `alarm_list`, `andon`, `progress`, `share`, `clock`, `toast`, `chat`, `approval` and
+`audio` (`processors.dashboard`), and `button`, `switch`, `push_to_talk` and `keyboard_control`
 (`inputs.general`). Each type expects the fields its official module shows: read that module
 (`module_search`, `module_get_by_id` on the hub) before using its type.
 
@@ -746,7 +747,13 @@ for key, values in history.items():
 
 - The same key again replaces the card, so give a result the same key every time.
 - The card goes when the module does. It is no part of the configuration, so the user can not move
-  it, and it only shows something: a button or a chat has to be the module's own card.
+  it.
+- The type and the settings are checked: an unknown type, a width outside 1 to 12 or a height outside
+  1 to 50 raises a `ValidationError`, and no card is added. What `show(...)` is given is not checked.
+- It only shows something. A type taking input (`button`, `switch`, `chat`, `approval`, `alarm_list`,
+  `keyboard_control`, `push_to_talk`) is refused: it has to be a module's own card.
+- The logic of the dashboard module of that type does not run, e.g. the one of `threshold_1` sorting
+  its thresholds. If it is needed, link that module in the pipeline instead.
 - Never create an instance of a dashboard module to show something: it is in no pipeline, so no
   dashboard shows it, and the module it is imported from may not be installed.
 - In a test, `module.cards["<module id>-<key>"].content` is what it shows.
