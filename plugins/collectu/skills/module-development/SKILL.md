@@ -630,9 +630,11 @@ The `start()` of the base class calls it and passes the result on to the linked 
 
 - **`interval`** - the seconds between two calls, which include the time `_run` takes. `0`, or no
   such parameter: called once.
-- **`only_forward_on_change`** - a `bool` the module may declare: if true, a result is only passed on
-  if its fields differ from the previous ones. A module which knows better what changed (the new rows
-  of a table) sets the class attribute `detects_changes = True` and returns only that.
+- **`only_forward_on_change`** - a `bool` the module may declare: if true, only the data objects which
+  changed are passed on. `_run` always returns everything it read and compares nothing itself: the
+  base class compares each data object to the one at the same position of the previous call
+  (measurement, fields and tags, not the time). A module which returns only new data anyway (records
+  since the last read) must not declare it, or a new entry with the values of the one before is lost.
 - **An error** is raised, not caught: it is logged, and `_run` is called again after the interval.
 
 `_run` may be async, and returns one of these:
