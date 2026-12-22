@@ -24,15 +24,15 @@ There are five module classes. They are *not* interchangeable — pick by what t
 | Class | Role | Produces data? | Receives data? | `_run` |
 |---|---|---|---|---|
 | `InputModule` | Owns a **shared resource** (connection, session, client) for its variable/tag children. Has no `links` in its configuration model and therefore never forwards data itself. | no | no | none |
-| `VariableModule` | **Produces** data on its own schedule. Drives itself in `start()` and pushes with `self._call_links(data)`. | yes | no | none |
+| `VariableModule` | **Produces** data. Reads its source every `interval` seconds with `_run`, or is told about new data and passes it on with `self._call_links(data)`. | yes | no | `_run() -> dict` (or data objects), only if it reads |
 | `TagModule` | **Enriches** a passing data object with extra fields/tags. | no | yes | `_run() -> dict` |
 | `ProcessorModule` | **Transforms** a passing data object. | no | yes | `_run(data) -> Data` |
 | `OutputModule` | **Sink.** Writes data somewhere. Has no `links`. | no | yes | `_run(data) -> None` |
 
 Two shapes exist for producing data:
 
-- **Standalone variable module** (no parent) — one file, one `VariableModule`, everything it needs
-  is created in its own `start()`. Example: a timer, a random generator, a file reader.
+- **Standalone variable module** (no parent) — one file, one `VariableModule`, which creates
+  everything it needs itself. Example: a timer, a random generator, a file reader.
 - **Input module + children** (with parent) — one `InputModule` holding a connection, plus a
   `VariableModule` and/or `TagModule` in the *same file* that use it through
   `self.input_module_instance`. Use this whenever several children must share one connection.
@@ -97,7 +97,7 @@ Import the base classes from the matching package:
 |---|---|
 | input / variable / tag | `from modules.base.inputs.base import AbstractInputModule, AbstractVariableModule, AbstractTagModule, models` |
 | processor | `from modules.base.processors.base import AbstractProcessorModule, models` |
-| output | `from modules.base.outputs.base import AbstractOutputModule, models` |
+| output | `from modules.base.outputs.base import AbstractOutputModule, DestinationUnreachable, models` |
 
 ### Required class attributes
 
@@ -145,7 +145,6 @@ Declare it directly inside the module class, inheriting the matching base model.
             metadata=dict(description="Interval in seconds. If 0, the module runs once.",
                           category="basic",
                           required=False,
-                          dynamic=True,
                           validate=Range(min=0, max=86400, exclusive=False)),
             default=1)
 ```
@@ -168,7 +167,7 @@ Exactly six keys are read by the runtime. Anything else is ignored.
 | `required` | `False` | A `None` value fails validation with a message naming the field. |
 | `validate` | — | `OneOf`, `Range`, `Regex` or `NestedListClassValidation`. |
 | `secret` | `False` | Redacts the value in the UI, API and exports. Set it on passwords, tokens and keys. |
-| `dynamic` | `False` | The value may contain dynamic markers, resolved with `self._dyn()`. |
+| `dynamic` | `False` | The value may contain dynamic variables, read with `self.dyn_parameter()` (section 12). Never on `interval`, which the runtime reads as it is. |
 
 ### Validators
 
@@ -281,7 +280,8 @@ therefore does not execute module logic until the module reports that it is read
 | Processor `thread_safe=True` | the single thread of its inbox | own `started`, per data object |
 | Processor `thread_safe=False` | the `worker_count` threads of its inbox | own `started`, per data object |
 | Tag | the `worker_count` threads of its inbox | own `started`, per data object |
-| Variable / Input | never — they drive themselves | — |
+| Variable | its start thread (`Start_<id>`), every `interval` seconds | the parent's `started`, once before the start |
+| Input | has no `_run` | — |
 
 `self.started` is a `threading.Event` on every module. **It is set automatically when `start()`
 returns**, and cleared again before every start attempt, when an attempt raises, and when the
@@ -315,9 +315,12 @@ depends on exists, and before the loop.
             # This start method blocks for the lifetime of the module, so it reports
             # itself that the connection is established and data can be processed.
             self.started.set()
-            while self.active:
-                time.sleep(1)
+            while not self._stopped_within(1):
+                self.connection.ping()
 ```
+
+A variable module with a `_run` needs none of this: the `start()` of the base class loops and
+signals (section 9).
 
 Signal at the *right* point. If `_run` publishes through an object created in a connect callback,
 signal in that callback after the object exists — not when the socket opens.
@@ -354,23 +357,16 @@ it succeeds.
 **Never block longer than `config.STOP_TIMEOUT` (3 s) in an uninterruptible call.** Python cannot
 kill a thread: a module still inside `time.sleep()` when the stop deadline expires is reported as
 a leaked thread and keeps running until the process ends. This matters most in `_run`: a thread of
-the inbox still inside it when the module is stopped is reported the same way. Slice any
-configurable wait:
+the inbox still inside it when the module is stopped is reported the same way. Wait with
+`self._stopped_within(seconds)` instead of `time.sleep()`: it returns the moment the module is
+stopped, and says whether it was:
 
 ```python
-    def _sleep(self, seconds: float):
-        """
-        Sleep, but return as soon as the module is stopped.
-
-        :param seconds: The seconds to sleep.
-        """
-        deadline = time.monotonic() + seconds
-        while self.active:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            time.sleep(min(0.1, remaining))
+        if self._stopped_within(self.configuration.delay):
+            return
 ```
+
+A stopped module releases its resource in `stop()`:
 
 ```python
     def stop(self):
@@ -446,10 +442,11 @@ calling thread waits for the result. Consequences:
   `config.STOP_TIMEOUT` still applies. Async gives no concurrency per thread.
 - **Never block the loop.** `time.sleep`, `requests` and other sync I/O inside an `async def`
   stall the loop — every coroutine of the module, *and of its parent and siblings*. Use
-  `await asyncio.sleep(...)`, sliced against `self.active` like `_sleep` in section 6, and
-  `await asyncio.to_thread(...)` for an unavoidable blocking call.
-- **The rules of section 6 are unchanged.** A blocking async `start()` (e.g. a variable module's
-  polling loop) calls `self.started.set()`; a failing one raises.
+  `await asyncio.sleep(...)` in steps of a second at most, testing `self.active` after each, and
+  `await asyncio.to_thread(...)` for an unavoidable blocking call. `self._stopped_within(...)`
+  blocks as well.
+- **The rules of section 6 are unchanged.** A blocking async `start()` calls `self.started.set()`;
+  a failing one raises.
 
 **Lifetime.** The loop opens with the module's first async call and closes once the module is
 stopped — an input module's loop once it and every child that used it are stopped. Calls still
@@ -500,9 +497,9 @@ Declare the dependency in the child's configuration:
             default=None)
 ```
 
-If the parent loses its connection later, the child is **not** re-gated: its `_run` raises, the
-error is logged, and the data object is dropped (links are not called). That is intended — it
-recovers by itself once the parent reconnects.
+If the parent loses its connection later, the child is **not** re-gated: its `_run` raises and the
+error is logged. A tag module drops the data object (links are not called), a variable module reads
+again after its interval. That is intended — it recovers by itself once the parent reconnects.
 
 An async client of the parent is used directly by the child's async methods: they run on the
 parent's event loop (section 7).
@@ -511,32 +508,56 @@ parent's event loop (section 7).
 
 ### Output
 
+`_run` stores one data object. If it can not, it **raises** - the runtime logs the error and hands the
+data object, as it arrived, to the buffer module if the user set `buffered`. The type of the
+exception says what happens with it then:
+
 ```python
     def _run(self, data: models.Data):
         """
         Method called when new data has to be processed.
 
         :param data: The data object to be processed.
+        :raises DestinationUnreachable: If the database can not be reached.
         """
         try:
             self.client.write(data.measurement, data.fields, data.tags, data.time)
-        except Exception as e:
-            self.logger.error("Could not store data: {0}".format(str(e)), exc_info=config.EXC_INFO)
-            # Connection problem -> retry later.
-            self._buffer(data=data, invalid=False)
+        except (ConnectionError, TimeoutError) as e:
+            raise DestinationUnreachable("The database does not answer: {0}".format(str(e))) from e
 ```
 
-`self._buffer(data, invalid)` hands the object to the configured buffer module and **returns
-`False` when the module is not `buffered` or no buffer module is configured — the data is then
-lost.** Check the return value when that matters, and say so in the log.
+| `_run` raises | Meaning | The data object |
+|---|---|---|
+| `DestinationUnreachable` | The destination can not be reached. The data is fine. | Is buffered and tried again every `config.RETRY_INTERVAL` (10 s) until it is stored |
+| anything else | The *data* can not be stored (bad format, illegal identifier, refused by the server) | Is kept in the bin of the buffer module (key `<id>_bin`) and never tried again |
 
-An async `_run` uses `await self._buffer_async(data=data, invalid=False)` instead — same arguments,
-same return value. A plain `self._buffer` there blocks the module's event loop while the buffer
-module stores the data.
+- **Translate the errors of the connection, and only those** - with the exceptions of the client
+  library: refused, timed out, connection lost, a 5xx answer. One which is not translated puts
+  good data into the bin; one translated wrongly (`except Exception`) makes the buffer try data
+  again forever that the destination refuses.
+- **Check the answer.** A client which returns an error instead of raising it (a status code, a
+  `success` flag) needs the check: a `_run` that returns has stored the data object.
+- Without a successful `start()` there is no connection, so every error counts as
+  `DestinationUnreachable` until then.
+- Without a buffer module, or with `buffered` off, the data object is lost. The runtime logs that.
 
-- `invalid=False` — the destination failed. Replayed once it is reachable again.
-- `invalid=True` — the *data* is unusable (bad format, illegal identifier). Written to the `_bin`
-  key and never retried. Never use this for connection errors, and never for data you want back.
+A module that **collects data objects and writes several together** has returned from `_run` when
+the write fails. It hands over those that were not stored itself, with the same two kinds of errors:
+
+```python
+    def _flush(self, data_objects: list[models.Data]):
+        try:
+            self.client.write_many(data_objects)
+        except (ConnectionError, TimeoutError) as e:
+            self.logger.error("Could not store data: {0}".format(str(e)), exc_info=config.EXC_INFO)
+            self._buffer_unstored(data_objects, DestinationUnreachable(str(e)))
+        except Exception as e:
+            self.logger.error("Could not store data: {0}".format(str(e)), exc_info=config.EXC_INFO)
+            self._buffer_unstored(data_objects, e)
+```
+
+It waits until the buffer module stored them, so an async module calls it with
+`await asyncio.to_thread(self._buffer_unstored, data_objects, error)`.
 
 When the module is stopped, it gets most of `config.STOP_TIMEOUT` to work off what waits in its
 inbox; the runtime drops what is left then, with a warning - a buffered output module as well.
@@ -586,33 +607,73 @@ available as `self.current_input_data`.
 
         :returns: A dict containing the generated key-value pairs.
         """
-        return {"level": self._dyn(self.configuration.level)}
+        return {"level": self.dyn_parameter("level")}
 ```
 
 ### Variable
 
-No `_run`. Produce in `start()` and push with `_call_links`. Honour `interval == 0` as "run once".
+There are two kinds. One that **reads its source again and again** (a file, a database, a register)
+implements `_run`, which reads it once, and nothing else - no loop, no `time.sleep`, no error
+handling:
+
+```python
+    def _run(self) -> dict[str, Any]:
+        """
+        Read the source once.
+
+        :returns: The fields of the data object.
+        """
+        return {self.dyn_parameter("key"): self.client.read()}
+```
+
+The `start()` of the base class calls it and passes the result on to the linked modules:
+
+- **`interval`** - the seconds between two calls, which include the time `_run` takes. `0`, or no
+  such parameter: called once.
+- **`only_forward_on_change`** - a `bool` the module may declare: if true, a result is only passed on
+  if its fields differ from the previous ones. A module which knows better what changed (the new rows
+  of a table) sets the class attribute `detects_changes = True` and returns only that.
+- **An error** is raised, not caught: it is logged, and `_run` is called again after the interval.
+
+`_run` may be async, and returns one of these:
+
+| Returned | Passed on |
+|---|---|
+| a `dict` | One data object with these fields and the `measurement` of the configuration |
+| a `models.Data` | That one - for tags, or a time of its own |
+| a list or a generator of them | Each of them |
+| `None` | Nothing |
+
+**Something to prepare first** (open a camera, connect) goes into a `start()` which ends with
+`super().start()` - that only returns once the module is stopped. It has to be a plain `def`; an
+async preparation is run with `self._invoke(...)`:
 
 ```python
     def start(self):
-        while self.active:
-            start_time = time.monotonic()
-            try:
-                data = models.Data(measurement=self.configuration.measurement,
-                                   fields={self._dyn(self.configuration.key): self._read()})
-                self._call_links(data)
-            except Exception as e:
-                self.logger.error("Could not generate data: {0}".format(str(e)),
-                                  exc_info=config.EXC_INFO)
-            finally:
-                if self.configuration.interval == 0:
-                    break
-                elapsed = time.monotonic() - start_time
-                if self.configuration.interval > elapsed:
-                    time.sleep(self.configuration.interval - elapsed)
+        self.client = SomeClient(self.configuration.host)
+        self.client.connect()  # Async: self._invoke(self._connect)
+        super().start()
 ```
 
-Measure with `time.monotonic()` and subtract the elapsed time so the schedule does not drift.
+A preparation that raises is retried like any failed start. An error of `_run` does not repeat it, so
+a module that can lose its connection makes sure in `_run` that there is one.
+
+One that **is told about new data** (the callback of a client, a subscription, a server) implements no
+`_run`. It subscribes in `start()`, returns, and passes each data object on:
+
+```python
+    def start(self):
+        self.input_module_instance.client.subscribe(self.dyn_parameter("topic"), self._on_message)
+
+    def _on_message(self, message):
+        try:
+            self._call_links(models.Data(measurement=self.configuration.measurement,
+                                         fields={self.dyn_parameter("key"): message.payload}))
+        except Exception as e:
+            self.logger.error("Could not process the message: {0}".format(str(e)), exc_info=config.EXC_INFO)
+```
+
+The client library calls such a callback, not the runtime, so it catches and logs its errors itself.
 
 ## 10. The data object
 
@@ -663,20 +724,25 @@ Keywords: `key` (named or `*`, negate with `!`), `keys` (count), `length` (list 
 
 ## 12. Dynamic variables
 
-Any field with `dynamic=True` must be resolved through `self._dyn()` at use time — never read the
-raw attribute.
+A parameter with `dynamic=True` may name variables - `${<module id>.<key>}`, `${local.<key>}` (the
+current data object), `${env.<name>}`. Read it with `self.dyn_parameter("<name>")`, never from
+`self.configuration`, where it still names them:
 
 ```python
-from modules.base.base import DynamicVariableException
-
-try:
-    key = self._dyn(self.configuration.key, "str")
-except DynamicVariableException as e:
-    self.logger.error("Could not resolve the key: {0}".format(str(e)), exc_info=config.EXC_INFO)
-    return
+key = self.dyn_parameter("key")                                 # a parameter of the module
+limit = self.dyn_parameter("limit", of=threshold)               # one of a nested configuration
+text = self.dyn_value(entry["text"], str)                       # a value which is no parameter of its own
 ```
 
-Resolve inside `_run`/the loop, not in `__init__` — the value depends on the current data object.
+- The value has the type the field declares: a `str` stays a text (also `"12E5"`), an `int` is a
+  number. A parameter that is `None` stays `None`.
+- The variables in the entries of a `dict` or `list` parameter are replaced as well.
+- `self.dyn_value(value)` without a type reads a text as the literal it says: `"5"` as 5.
+- Read it each time it is needed, inside `_run`, not in `__init__`: the value depends on the current
+  data object. `${local...}` works in tag, processor and output modules only.
+- A variable without a value, or with one that does not fit the type, raises a
+  `DynamicVariableException` (from `modules.base.base`). In `_run`, let it pass: the runtime logs it.
+  In an output module, it puts the data object into the bin.
 
 ## 13. Dashboard cards
 
@@ -718,7 +784,7 @@ Every call replaces what the card shows and reaches an open dashboard at once.
 
 ```python
     def _run(self, data: models.Data) -> models.Data:
-        self.show_card(key=self._dyn(self.configuration.key),
+        self.show_card(key=self.dyn_parameter("key"),
                        color=self.configuration.color,
                        data=data.__dict__)
         return data
@@ -813,10 +879,12 @@ cd src && python -m unittest modules.my_modules.tests.test_scale_1
 ```
 
 Cover what the module promises: every class of the file, a start that fails (against a port
-nothing listens on - `start()` has to raise), what an output does when its destination fails
-(`_buffer` returns `False` without a buffer module), `interval=0` of a variable module, and data
-`_run` cannot handle. Serve a protocol inside the test (`http.server`, `socketserver`) rather than
-relying on a device, and wait for what is expected instead of sleeping.
+nothing listens on - `start()` has to raise), what the `_run` of an output raises when its
+destination is down (`DestinationUnreachable`) and when it refuses the data (anything else), what the
+`_run` of a variable module returns, and data `_run` cannot handle. The `start()` of a variable module
+with a `_run` only returns once the module is stopped, unless `interval` is 0: call `_run()` itself.
+Serve a protocol inside the test (`http.server`, `socketserver`) rather than relying on a device, and
+wait for what is expected instead of sleeping.
 
 ### 14.3 On a running Core
 
@@ -868,16 +936,18 @@ than f-strings for log messages, matching the surrounding code.
 - [ ] Module docstring describes behavior, privileges and gotchas
 - [ ] All class attributes set from the module-level dunders
 - [ ] Every configuration field has `description` and a default; the defaults pass the validation
-- [ ] `dynamic=True` fields are read through `self._dyn()`
+- [ ] `dynamic=True` fields are read with `self.dyn_parameter()`; `interval` is not dynamic
 - [ ] Third-party packages imported only in `import_third_party_requirements`, declared, pinned with
       `==` at the version the other modules pin, installable with python 3.11 and 3.13 on Linux
 - [ ] `get_config_data` returns a dict without a parent module, without connecting anywhere
 - [ ] `__init__` neither connects nor starts threads
 - [ ] `start()` raises on failure — never returns `False`, never swallows
 - [ ] A blocking `start()` calls `self.started.set()` at the point the module becomes usable
-- [ ] Every loop tests `self.active`
+- [ ] Every loop tests `self.active`; a thread waits with `self._stopped_within(...)`, never `time.sleep`
 - [ ] `stop()` is safe when `start()` never ran, and ends every thread the module started
-- [ ] Output `_run` buffers with the right `invalid` flag; an async `_run` awaits `_buffer_async`
+- [ ] Output `_run` raises `DestinationUnreachable` for errors of the connection, and only for those
+- [ ] A variable module that reads its source has a `_run` and no loop; its own `start()` ends with
+      `super().start()`
 - [ ] An output writing JSON uses `data.to_json()` or `models.to_json`, never `default=str`
 - [ ] Images stay numpy arrays between modules; only an output or a card encodes them
 - [ ] Processor `_run` returns the data object and does not call `_call_links`
@@ -887,8 +957,8 @@ than f-strings for log messages, matching the surrounding code.
       `height`, `dashboard_column` and `dashboard_row`, and shows through `show_card`
 - [ ] Async methods: no sync blocking calls inside; no event loop of their own, no hand-over between loops
 - [ ] An async `start()` that sets up a client returns; its tasks are referenced and cancelled in `stop()`
-- [ ] A test covers every class of the file, the failing start, and buffering, order or
-      `interval=0` where they apply, and waits for results instead of sleeping
+- [ ] A test covers every class of the file, the failing start, and what an output raises, and waits
+      for results instead of sleeping
 - [ ] The Core lists the module (`python src/main.py -m all`), and its configuration passes
       `validate_configuration`
 
@@ -903,8 +973,13 @@ than f-strings for log messages, matching the surrounding code.
 | Two `connect()`/`run()` calls copied between an input and output variant | Second call is meaningless or reconnects needlessly |
 | Swallowing a failed connect and entering the idle loop anyway | Module idles forever with no connection and is never retried |
 | Own `while not ready: sleep()` guard for the parent | Dead code — the runtime already waits |
-| Ignoring the return value of `_buffer` | Silent data loss when the module is not `buffered` or no buffer module is configured |
-| `time.sleep(<configurable>)` in `_run` | Caller's thread outlives `STOP_TIMEOUT` and is reported leaked |
+| Output `_run` catches an error, logs it and returns | The data object counts as stored: it is neither buffered nor kept in the bin |
+| An error of the connection raised as it is, without `DestinationUnreachable` | Good data ends in the bin and is never tried again |
+| `except Exception` turned into `DestinationUnreachable` | Data the destination refuses is tried again forever |
+| `time.sleep(<configurable>)` in `_run` | Caller's thread outlives `STOP_TIMEOUT` and is reported leaked - `self._stopped_within(...)` |
+| A variable module with a reading loop of its own in `start()` | Written again what the base class does, mostly without its error handling, change detection and readiness |
+| An async `start()` of a variable module calling `super().start()` | Blocks the module's event loop until the module is stopped - a plain `start()` with `self._invoke(...)` |
+| `self.configuration.<name>` read for a `dynamic=True` parameter | `${...}` ends up in the data as text |
 | A guard clause that only returns when `self.active` | Falls through into code that assumes the other branch |
 | Async `start()` blocking only to keep the loop alive (`await event.wait()`, an idle `while self.active`) | Dead weight — the loop runs anyway; `stop()` then has to release it |
 | Own loop (`new_event_loop()`, `asyncio.run()` per call) or a stored `self.loop` hand-over | Clients on a loop nobody keeps running; *"Event loop is closed"* after `asyncio.run()` |
@@ -912,7 +987,7 @@ than f-strings for log messages, matching the surrounding code.
 | `_invoke` / `.result()` on the module's loop from code running on it | `RuntimeError` instead of a deadlock |
 | Task from `asyncio.create_task(...)` not stored or not cancelled in `stop()` | May be garbage collected mid-run; otherwise runs until the loop is closed |
 | `time.sleep` / sync I/O inside an `async def` | Stalls the shared loop — the module, its parent and its siblings |
-| `self._buffer(...)` in an async `_run` | Blocks the module's loop while the buffer module stores — `await self._buffer_async(...)` |
+| `self._buffer_unstored(...)` called on the module's loop | Blocks the loop while the buffer module stores - `await asyncio.to_thread(...)` |
 | Connecting or starting a thread in `__init__` | Creating the module fails without the device, instead of `start()` being retried until it is there |
 | `stop()` using an attribute only `start()` sets | `AttributeError` when a core stops a module whose start keeps failing |
 | `get_config_data` connecting without a parent | The editor waits on a connection |
